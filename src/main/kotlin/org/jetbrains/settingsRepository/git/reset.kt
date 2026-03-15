@@ -17,19 +17,21 @@ internal class Reset(manager: GitRepositoryManager) : Pull(manager) {
     @NlsSafe val message = if (toTheirs)
       "Overwrite local to ${manager.repository.upstream}"
       else "Overwrite remote ${manager.repository.upstream} to local"
-    LOG.debug { message }
+    LOG.warn("Reset: toTheirs=$toTheirs, message=$message")
 
     val resetResult = repository.resetHard()
+    LOG.warn("Reset: resetHard done, updated=${resetResult.updated.keys.size}, removed=${resetResult.removed.size}")
     val result = MutableUpdateResult(resetResult.updated.keys, resetResult.removed)
 
     coroutineContext.ensureActive()
 
     val commitMessage = commitMessageFormatter.message(message)
-    // grab added/deleted/renamed/modified files
     val mergeStrategy = if (toTheirs) MergeStrategy.THEIRS else MergeStrategy.OURS
 
     val refToMerge = fetch()
+    LOG.warn("Reset: fetch result refToMerge=${refToMerge?.name}")
     val mergeResult = if (refToMerge == null) null else merge(refToMerge, mergeStrategy, forceMerge = true, commitMessage = commitMessage)
+    LOG.warn("Reset: mergeResult status=${mergeResult?.status}, changed=${mergeResult?.result?.changed?.size}, deleted=${mergeResult?.result?.deleted?.size}")
     val firstMergeResult = mergeResult?.result
 
     if (!toTheirs && mergeResult?.status == MergeResult.MergeStatus.FAST_FORWARD && firstMergeResult!!.changed.isNotEmpty()) {
@@ -44,8 +46,10 @@ internal class Reset(manager: GitRepositoryManager) : Pull(manager) {
         // nothing to merge, so, we merge latest origin commit
         val fetchRefSpecs = remoteConfig.fetchRefSpecs
         assert(fetchRefSpecs.size == 1)
+        LOG.warn("Reset: firstMergeResult is null, trying to find latestUpstreamCommit at ${fetchRefSpecs[0].destination}")
 
         val latestUpstreamCommit = repository.findRef(fetchRefSpecs[0].destination!!)
+        LOG.warn("Reset: latestUpstreamCommit=${latestUpstreamCommit?.name} objectId=${latestUpstreamCommit?.objectId?.name}")
         if (latestUpstreamCommit == null) {
           if (toTheirs) {
             repository.deleteAllFiles(result.deleted)

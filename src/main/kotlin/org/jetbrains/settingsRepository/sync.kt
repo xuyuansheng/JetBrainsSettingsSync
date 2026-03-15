@@ -79,7 +79,9 @@ internal class SyncManager(private val icsManager: IcsManager, private val autoS
             }
           }
           SyncType.OVERWRITE_LOCAL -> {
+            LOG.warn("updateRepository: executing OVERWRITE_LOCAL (resetToTheirs)")
             updateResult = repositoryManager.resetToTheirs()
+            LOG.warn("updateRepository OVERWRITE_LOCAL: result changed=${updateResult?.changed?.size}, deleted=${updateResult?.deleted?.size}")
           }
           SyncType.OVERWRITE_REMOTE -> {
             updateResult = repositoryManager.resetToMy(localRepositoryInitializer)
@@ -131,12 +133,18 @@ internal class SyncManager(private val icsManager: IcsManager, private val autoS
       }
 
       if (updateResult != null) {
+        LOG.warn("sync: applying updateResult to IDE storages, changed=${updateResult!!.changed.size}, deleted=${updateResult!!.deleted.size}, reloadAllSchemes=${syncType == SyncType.OVERWRITE_LOCAL}")
+        LOG.warn("sync: changed files: ${updateResult!!.changed.take(20)}")
+        LOG.warn("sync: deleted files: ${updateResult!!.deleted.take(20)}")
         val app = ApplicationManager.getApplication()
         restartApplication = updateStoragesFromStreamProvider(icsManager = icsManager,
                                                               store = app.stateStore as ComponentStoreImpl,
                                                               updateResult = updateResult!!,
                                                               reloadAllSchemes = syncType == SyncType.OVERWRITE_LOCAL)
-
+        LOG.warn("sync: restartApplication=$restartApplication")
+      }
+      else {
+        LOG.warn("sync: updateResult is null, nothing to apply")
       }
     }
 
