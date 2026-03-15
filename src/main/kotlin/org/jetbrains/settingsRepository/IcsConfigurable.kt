@@ -145,6 +145,7 @@ internal class IcsConfigurable : BoundSearchableConfigurable(icsMessage("ics.set
         val url = urlField.text.nullize(true)
         val branch = (branchCombo.selectedItem as? String).nullize(true)
         if (url != null) {
+          icsManager.switchRepositoryIfNeeded(url, branch)
           icsManager.repositoryManager.createRepositoryIfNeeded()
           icsManager.repositoryManager.setUpstream(url, branch)
           icsManager.isRepositoryActive = icsManager.repositoryManager.isRepositoryExists()

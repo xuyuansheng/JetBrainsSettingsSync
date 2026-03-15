@@ -1,24 +1,31 @@
-# Installation
+初次配置时的行为
+取决于你点哪个按钮：
 
-Available for all IntelliJ Platform based products (build number greater than 139.69/140.2). Settings | Plugins | Browse repositories -> type in Settings Repository.
+Merge（首次创建仓库时）：
 
-Don't try to install plugin from disk — otherwise you have to be aware of compatibility.
+创建本地 git 仓库
+saveSettings — 保存当前 IDE 配置到磁盘
+pull() — 从远程拉取配置到本地仓库
+copyLocalConfig() — 把当前 IDE 配置文件写入仓库工作树
+commit() — 提交
+push() — 推送
+效果：远程配置和本地配置合并。如果同一个文件两边都有修改，会弹出冲突解决对话框让你手动选择。
 
-# Configuration
+Overwrite Local：
 
-Use File -> Settings Repository… to configure.
+创建本地仓库
+resetToTheirs() — 从远程拉取，用远程内容完全覆盖本地
+把远程配置应用到 IDE
+效果：本地配置被远程完全替换。
 
-Specify URL of upstream Git repository. File URL is supported, you will be prompted to init repository if specified path is not exists or repository is not created.
-[GitHub](https://www.github.com) could be used to store settings.
+Overwrite Remote：
 
-Synchronization is performed automatically after successful completion of "Update Project" or "Push" actions. Also you can do sync using "VCS -> Sync Settings". The idea is do not disturb you. If you invoke such actions, so, you are ready to solve possible problems.
+创建本地仓库
+copyLocalConfig() — 把当前 IDE 配置写入仓库
+commit() + push(force=true) — 强制推送到远程
+效果：远程配置被本地完全替换。
 
-## Authentication
-On first sync you will be prompted to specify username/password. In case of GitHub strongly recommended to use an [access token](https://help.github.com/articles/creating-an-access-token-for-command-line-use) (leave password empty if you use token instead of username). Bitbucket [doesn't support tokens](https://bitbucket.org/site/master/issue/7735).
-
-If you still want to use username/password instead of access token or your Git hosting provider doesn't support it, recommended to configure [git credentials helper](https://help.github.com/articles/caching-your-github-password-in-git).
-
-OS X Keychain is supported. It means that your credentials could be shared between all IntelliJ Platform based products (you will be prompted to grant access if origin application differs from requestor application (credentials were saved in IntelliJ IDEA, but requested from WebStorm).
-
-## How to report issues
-Use [JetBrains YouTrack](https://youtrack.jetbrains.com/issues?q=%23%7BSettings+Repository%7D) — project IntelliJ IDEA, subsystem Settings Repository ([issue template](https://youtrack.jetbrains.com/newIssue?project=IDEA&clearDraft=true&c=Subsystem+Settings+Repository)).
+简单来说
+想用远程的配置 → 点 Overwrite Local
+想把本地配置推到远程 → 点 Overwrite Remote
+想两边合并 → 点 Merge（有冲突会弹框）

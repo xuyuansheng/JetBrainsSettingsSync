@@ -1,20 +1,11 @@
 <idea-plugin>
   <category>IDE Settings</category>
   <description><![CDATA[
-  <p><strong>This plugin has been deprecated in favor of the bundled Settings Sync plugin.</strong></p>
-  <p>It will no longer be maintained (except for security patches).
-  Community pull-requests, however, are welcome via <a href="https://github.com/JetBrains/intellij-community">https://github.com/JetBrains/intellij-community</a>.</p>
-  <p>Related feature requests in Settings Sync:
-  <ul>
-    <li/>Sharing settings between team members: <a href="https://youtrack.jetbrains.com/issue/IDEA-309002">IDEA-309002</a>
-    <li/>Custom synchronization endpoint: <a href="https://youtrack.jetbrains.com/issue/IDEA-318537">IDEA-318537</a>
-  </ul>
-  </p>
-  <br/>
-  <p>Supports sharing settings between installations of IntelliJ Platform-based products used by the same developer (or team) on different computers.</p>
-  <p>Synchronization is performed automatically after successful completion of "Update Project" or "Push" actions. Also, you can do sync using VCS -> Sync Settings.</p>
+  <p>Sync IntelliJ Platform IDE settings via a Git repository.</p>
+  <p>Supports branch selection, merge, overwrite local/remote operations.</p>
+  <p>Based on the original Settings Repository plugin by JetBrains, with enhanced branch management and improved compatibility.</p>
   ]]></description>
-  <vendor>JetBrains</vendor>
+  <vendor>xuyuasheng</vendor>
 
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.vcs</depends>
@@ -29,7 +20,7 @@
                              bundle="messages.IcsBundle"/>
 
     <statistics.counterUsagesCollector implementationClass="org.jetbrains.settingsRepository.IcsActionsLogger"/>
-    <notificationGroup id="Settings Repository"
+    <notificationGroup id="XuSettingsSync"
                        displayType="BALLOON"
                        bundle="messages.IcsBundle"
                        key="notification.group.settings.repository"/>

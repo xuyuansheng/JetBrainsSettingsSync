@@ -67,6 +67,7 @@ internal class Reset(manager: GitRepositoryManager) : Pull(manager) {
         }
 
         val secondMergeResult = merge(latestUpstreamCommit, mergeStrategy, true, forceMerge = true, commitMessage = commitMessage)
+        LOG.warn("Reset: secondMergeResult status=${secondMergeResult.status}, changed=${secondMergeResult.result.changed.size}, deleted=${secondMergeResult.result.deleted.size}")
         if (!secondMergeResult.status.isSuccessful) {
           throw IllegalStateException(secondMergeResult.toString())
         }

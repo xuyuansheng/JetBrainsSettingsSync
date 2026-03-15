@@ -54,10 +54,10 @@ dependencies {
 
 intellijPlatform {
     pluginConfiguration {
-        id = "org.jetbrains.settingsRepository"
-        name = "Settings Repository"
+        id = "com.xuyuasheng.XuSettingsSync"
+        name = "XuSettingsSync"
         version = project.version.toString()
-        description = "Supports sharing settings between IntelliJ Platform-based products via a Git repository."
+        description = "Sync IntelliJ Platform IDE settings via a Git repository. Supports branch selection, merge, overwrite local/remote operations."
 
         ideaVersion {
             sinceBuild = "253"

@@ -1,1 +1,1 @@
-rootProject.name = "settings-repository"
+rootProject.name = "XuSettingsSync"

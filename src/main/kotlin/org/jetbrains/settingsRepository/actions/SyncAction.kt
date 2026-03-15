@@ -15,7 +15,7 @@ import org.jetbrains.settingsRepository.SyncType
 import org.jetbrains.settingsRepository.icsManager
 import org.jetbrains.settingsRepository.icsMessage
 
-internal val NOTIFICATION_GROUP = NotificationGroupManager.getInstance().getNotificationGroup("Settings Repository")
+internal val NOTIFICATION_GROUP = NotificationGroupManager.getInstance().getNotificationGroup("XuSettingsSync")
 
 internal sealed class SyncAction(private val syncType: SyncType) : DumbAwareAction() {
 

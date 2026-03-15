@@ -76,6 +76,11 @@ class IcsSettings {
 
   var autoSync = true
   var includeHostIntoCommitMessage = true
+
+  /** Last configured upstream URL (used to restore repository directory on startup) */
+  var lastUrl: String? = null
+  /** Last configured branch (used to restore repository directory on startup) */
+  var lastBranch: String? = null
 }
 
 @JsonInclude(value = JsonInclude.Include.NON_DEFAULT)

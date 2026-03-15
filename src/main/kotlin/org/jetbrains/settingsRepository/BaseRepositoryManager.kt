@@ -32,7 +32,7 @@ import kotlin.io.path.fileSize
 import kotlin.io.path.inputStream
 import kotlin.io.path.isHidden
 
-abstract class BaseRepositoryManager(protected val dir: Path) : RepositoryManager {
+abstract class BaseRepositoryManager(val dir: Path) : RepositoryManager {
   protected val lock: ReentrantReadWriteLock = ReentrantReadWriteLock()
 
   override fun processChildren(path: String, filter: (name: String) -> Boolean, processor: (name: String, inputStream: InputStream) -> Boolean) {

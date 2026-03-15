@@ -62,6 +62,7 @@ fun doSync(icsManager: IcsManager, project: Project?, syncType: SyncType, url: S
   LOG.warn("doSync: isRepositoryWillBeCreated=$isRepositoryWillBeCreated")
   var upstreamSet = false
   try {
+    icsManager.switchRepositoryIfNeeded(url, branch)
     val repositoryManager = icsManager.repositoryManager
     repositoryManager.createRepositoryIfNeeded()
     repositoryManager.setUpstream(url, branch)

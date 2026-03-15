@@ -43,7 +43,7 @@ internal val icsManager by lazy(LazyThreadSafetyMode.NONE) {
 
 @OptIn(FlowPreview::class)
 class IcsManager @JvmOverloads constructor(
-  dir: Path,
+  val dir: Path,
   @JvmField val coroutineScope: CoroutineScope,
   val schemeManagerFactory: Lazy<SchemeManagerFactoryBase> = lazy { (SchemeManagerFactory.getInstance() as SchemeManagerFactoryBase) },
 ) {
@@ -59,11 +59,75 @@ class IcsManager @JvmOverloads constructor(
     IcsSettings()
   }
 
-  val repositoryManager: GitRepositoryManager = GitRepositoryManager(credentialsStore, dir.resolve("repository"))
+  /** Default repository manager — may be switched based on saved URL+branch */
+  private var _repositoryManager: GitRepositoryManager
+
+  init {
+    // Restore repository directory from saved settings, or use legacy "repository" subdirectory
+    val savedUrl = settings.lastUrl
+    val repoDir = if (!savedUrl.isNullOrEmpty()) {
+      getRepositoryDirForUpstream(savedUrl, settings.lastBranch)
+    } else {
+      dir.resolve("repository")
+    }
+    _repositoryManager = GitRepositoryManager(credentialsStore, repoDir)
+  }
+
+  val repositoryManager: GitRepositoryManager
+    get() = _repositoryManager
+
   val readOnlySourcesManager = ReadOnlySourceManager(this, dir)
 
   val repositoryService: RepositoryService = GitRepositoryService()
 
+  /**
+   * Compute the repository subdirectory based on URL and branch.
+   * e.g. URL "git@gitee.com:xuyuasheng/jetbrain-conf.git" + branch "idea-conf"
+   *   → "jetbrain-conf_idea-conf/repository"
+   */
+  fun getRepositoryDirForUpstream(url: String, branch: String?): Path {
+    val repoName = extractRepoName(url)
+    val branchName = branch?.takeIf { it.isNotEmpty() } ?: "master"
+    val dirName = com.intellij.util.io.sanitizeFileName("${repoName}_${branchName}")
+    return dir.resolve(dirName).resolve("repository")
+  }
+
+  private fun extractRepoName(url: String): String {
+    // Handle SSH: git@gitee.com:user/repo.git → repo
+    // Handle HTTPS: https://gitee.com/user/repo.git → repo
+    var name = url.trimEnd('/')
+    if (name.endsWith(".git")) {
+      name = name.substring(0, name.length - 4)
+    }
+    val lastSlash = name.lastIndexOf('/')
+    val lastColon = name.lastIndexOf(':')
+    val lastSep = maxOf(lastSlash, lastColon)
+    if (lastSep >= 0) {
+      name = name.substring(lastSep + 1)
+    }
+    return name.ifEmpty { "default" }
+  }
+
+  /**
+   * Switch to a repository directory based on URL and branch.
+   * If the current repositoryManager already points to the correct directory, no-op.
+   */
+  fun switchRepositoryIfNeeded(url: String, branch: String?) {
+    val targetDir = getRepositoryDirForUpstream(url, branch)
+    val currentDir = _repositoryManager.dir
+    // Save last used URL+branch for startup restoration
+    settings.lastUrl = url
+    settings.lastBranch = branch
+    saveSettings(settings, settingsFile)
+
+    if (currentDir == targetDir) {
+      return
+    }
+    LOG.warn("Switching repository dir from $currentDir to $targetDir")
+    _repositoryManager.dispose()
+    _repositoryManager = GitRepositoryManager(credentialsStore, targetDir)
+    isRepositoryActive = _repositoryManager.isRepositoryExists()
+  }
   private val commitRequests = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
   init {
@@ -246,7 +310,7 @@ private class IcsManagerService(private val coroutineScope: CoroutineScope) {
 
   fun init(app: Application, configPath: Path) {
     val customPath = System.getProperty("ics.settingsRepository")
-    val dir = if (customPath == null) configPath.resolve("settingsRepository") else Path.of(OSAgnosticPathUtil.expandUserHome(customPath))
+    val dir = if (customPath == null) configPath.resolve("XuSettingsSyncPlug") else Path.of(OSAgnosticPathUtil.expandUserHome(customPath))
     val icsManager = IcsManager(dir = dir, coroutineScope = coroutineScope)
     this.icsManager = icsManager
     icsManager.beforeApplicationLoaded(app)

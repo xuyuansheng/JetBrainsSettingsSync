@@ -84,7 +84,13 @@ internal class SyncManager(private val icsManager: IcsManager, private val autoS
             LOG.warn("updateRepository OVERWRITE_LOCAL: result changed=${updateResult?.changed?.size}, deleted=${updateResult?.deleted?.size}")
           }
           SyncType.OVERWRITE_REMOTE -> {
+            LOG.warn("updateRepository: executing OVERWRITE_REMOTE (resetToMy)")
+            // First, ensure current IDE settings are saved to the repository working tree
+            copyLocalConfig()
+            val preCommitted = repositoryManager.commit(syncType)
+            LOG.warn("updateRepository OVERWRITE_REMOTE: pre-committed current IDE settings=$preCommitted")
             updateResult = repositoryManager.resetToMy(localRepositoryInitializer)
+            LOG.warn("updateRepository OVERWRITE_REMOTE: result changed=${updateResult?.changed?.size}, deleted=${updateResult?.deleted?.size}")
             repositoryManager.push(force = true)
           }
         }
