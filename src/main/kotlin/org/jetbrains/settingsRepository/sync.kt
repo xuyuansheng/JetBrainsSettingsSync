@@ -148,6 +148,16 @@ internal class SyncManager(private val icsManager: IcsManager, private val autoS
                                                               updateResult = updateResult!!,
                                                               reloadAllSchemes = syncType == SyncType.OVERWRITE_LOCAL)
         LOG.warn("sync: restartApplication=$restartApplication")
+
+        // Restore plugin state files when overwriting local
+        if (syncType == SyncType.OVERWRITE_LOCAL) {
+          try {
+            restorePluginStateFiles(repositoryManager)
+          }
+          catch (e: Throwable) {
+            LOG.error("Failed to restore plugin state files", e)
+          }
+        }
       }
       else {
         LOG.warn("sync: updateResult is null, nothing to apply")
