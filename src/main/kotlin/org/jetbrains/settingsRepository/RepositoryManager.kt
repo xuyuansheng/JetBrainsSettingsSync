@@ -46,7 +46,7 @@ interface RepositoryManager {
 
   fun getAheadCommitsCount(): Int
 
-  suspend fun push()
+  suspend fun push(force: Boolean = false)
 
   suspend fun fetch(): Updater
 

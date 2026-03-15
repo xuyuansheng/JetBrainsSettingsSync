@@ -49,7 +49,7 @@ class MyPrettyPrinter : DefaultPrettyPrinter() {
 fun saveSettings(settings: IcsSettings, settingsFile: Path) {
   val serialized = ObjectMapper().writer(MyPrettyPrinter()).writeValueAsBytes(settings)
   if (serialized.size <= 2) {
-    Files.delete(settingsFile)
+    Files.deleteIfExists(settingsFile)
   }
   else {
     settingsFile.write(serialized)

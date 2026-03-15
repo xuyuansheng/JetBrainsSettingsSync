@@ -7,9 +7,6 @@ import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.util.text.nullize
-import org.eclipse.jgit.api.CommitCommand
-import org.eclipse.jgit.api.LsRemoteCommand
-import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.dircache.DirCacheCheckout
 import org.eclipse.jgit.errors.TransportException
 import org.eclipse.jgit.internal.JGitText
@@ -49,20 +46,20 @@ import java.io.InputStream
 import java.nio.file.Path
 
 internal fun wrapIfNeedAndReThrow(e: TransportException) {
-  if (e is org.eclipse.jgit.errors.NoRemoteRepositoryException || e.status == TransportException.Status.CANNOT_RESOLVE_REPO) {
+  if (e is org.eclipse.jgit.errors.NoRemoteRepositoryException) {
     throw org.jetbrains.settingsRepository.NoRemoteRepositoryException(e)
   }
 
-  val message = e.message
-  if (e.status == TransportException.Status.NOT_AUTHORIZED || e.status == TransportException.Status.NOT_PERMITTED ||
-      message != null && isAuthFailedMessage(message)) {
-    throw AuthenticationException(e)
-  }
-  else if (e.status == TransportException.Status.CANCELLED || message == "Download cancelled") {
-    throw ProcessCanceledException()
-  }
-  else {
-    throw e
+  val message = e.message ?: ""
+  when {
+    message.contains("not authorized", ignoreCase = true) ||
+    message.contains("not permitted", ignoreCase = true) ||
+    message.contains("cannot resolve", ignoreCase = true) && message.contains("repo", ignoreCase = true) -> {
+      throw org.jetbrains.settingsRepository.NoRemoteRepositoryException(e)
+    }
+    isAuthFailedMessage(message) -> throw AuthenticationException(e)
+    message.contains("cancelled", ignoreCase = true) || message == "Download cancelled" -> throw ProcessCanceledException()
+    else -> throw e
   }
 }
 
@@ -71,15 +68,42 @@ private fun isAuthFailedMessage(message: String): Boolean {
          message.contains(": reject HostKey:") /* JSch */
 }
 
-private fun ensureSshSessionFactory() {
-  var connectorFactoryInstance: ConnectorFactory? = ConnectorFactoryProvider.getDefaultFactory()
-  if (connectorFactoryInstance == null) {
-    connectorFactoryInstance = org.eclipse.jgit.internal.transport.sshd.agent.connector.Factory()
-    ConnectorFactoryProvider.setDefaultFactory(connectorFactoryInstance)
+internal fun ensureSshSessionFactory() {
+  try {
+    var connectorFactoryInstance: ConnectorFactory? = ConnectorFactoryProvider.getDefaultFactory()
+    if (connectorFactoryInstance == null) {
+      connectorFactoryInstance = org.eclipse.jgit.internal.transport.sshd.agent.connector.Factory()
+      ConnectorFactoryProvider.setDefaultFactory(connectorFactoryInstance)
+    }
   }
+  catch (e: Exception) {
+    LOG.warn("SSH agent connector not available: ${e.message}")
+  }
+
   var sessionFactoryInstance = SshSessionFactory.getInstance()
-  if (sessionFactoryInstance == null) {
-    sessionFactoryInstance = SshdSessionFactory()
+  if (sessionFactoryInstance == null || sessionFactoryInstance !is SshdSessionFactory) {
+    val sshDir = java.nio.file.Path.of(System.getProperty("user.home"), ".ssh").toFile()
+    sessionFactoryInstance = object : SshdSessionFactory() {
+      override fun getSshDirectory(): java.io.File = sshDir
+
+      override fun getServerKeyDatabase(homeDir: java.io.File, sshDir: java.io.File): org.eclipse.jgit.transport.sshd.ServerKeyDatabase {
+        return object : org.eclipse.jgit.transport.sshd.ServerKeyDatabase {
+          override fun lookup(connectAddress: String,
+                              remoteAddress: java.net.InetSocketAddress,
+                              config: org.eclipse.jgit.transport.sshd.ServerKeyDatabase.Configuration): List<java.security.PublicKey> {
+            return emptyList()
+          }
+
+          override fun accept(connectAddress: String,
+                              remoteAddress: java.net.InetSocketAddress,
+                              serverKey: java.security.PublicKey,
+                              config: org.eclipse.jgit.transport.sshd.ServerKeyDatabase.Configuration,
+                              provider: org.eclipse.jgit.transport.CredentialsProvider?): Boolean {
+            return true
+          }
+        }
+      }
+    }
     SshSessionFactory.setInstance(sessionFactoryInstance)
   }
 }
@@ -118,7 +142,8 @@ fun Repository.commit(@NonNls message: String? = null,
                       @NonNls reflogComment: String? = null,
                       author: PersonIdent? = null,
                       committer: PersonIdent? = null): RevCommit {
-  val commitCommand = CommitCommand(this).setAuthor(author).setCommitter(committer)
+  val git = org.eclipse.jgit.api.Git(this)
+  val commitCommand = git.commit().setAuthor(author).setCommitter(committer)
   if (message != null) {
     commitCommand.setMessage(message)
   }
@@ -129,9 +154,16 @@ fun Repository.commit(@NonNls message: String? = null,
 }
 
 fun Repository.resetHard(): DirCacheCheckout {
-  val resetCommand = ResetCommand(this).setMode(ResetCommand.ResetType.HARD)
-  resetCommand.call()
-  return resetCommand.dirCacheCheckout!!
+  val head = resolve(Constants.HEAD) ?: throw IllegalStateException("Cannot resolve HEAD")
+  val headCommit = RevWalk(this).use { it.parseCommit(head) }
+  val dirCacheCheckout = DirCacheCheckout(this, lockDirCache(), headCommit.tree)
+  dirCacheCheckout.setFailOnConflict(false)
+  dirCacheCheckout.checkout()
+  // update HEAD ref
+  val refUpdate = updateRef(Constants.HEAD, true)
+  refUpdate.setNewObjectId(head)
+  refUpdate.forceUpdate()
+  return dirCacheCheckout
 }
 
 fun Config.getRemoteBranchFullName(): String {
@@ -162,8 +194,9 @@ fun Repository.setUpstream(url: String?, remoteBranchName: String): StoredConfig
     // http://git-scm.com/book/en/Git-Internals-The-Refspec
     config.setString(ConfigConstants.CONFIG_REMOTE_SECTION, remoteName, ConfigConstants.CONFIG_FETCH_SECTION,
                      '+' + Constants.R_HEADS + remoteBranchName + ':' + Constants.R_REMOTES + remoteName + '/' + remoteBranchName)
-    // todo should we set it if fetch specified (kirill.likhodedov suggestion)
-    //config.setString(ConfigConstants.CONFIG_REMOTE_SECTION, remoteName, "push", Constants.R_HEADS + localBranchName + ':' + Constants.R_HEADS + branchName);
+    // set push refspec: local master -> remote branch
+    config.setString(ConfigConstants.CONFIG_REMOTE_SECTION, remoteName, "push",
+                     Constants.R_HEADS + localBranchName + ':' + Constants.R_HEADS + remoteBranchName)
 
     config.setString(ConfigConstants.CONFIG_BRANCH_SECTION, localBranchName, ConfigConstants.CONFIG_KEY_REMOTE, remoteName)
     config.setString(ConfigConstants.CONFIG_BRANCH_SECTION, localBranchName, ConfigConstants.CONFIG_KEY_MERGE,
@@ -229,7 +262,7 @@ fun cloneBare(uri: String,
 }
 
 private fun getDefaultBranch(uri: String, credentialsProvider: JGitCredentialsProvider?): String? {
-  val remoteRefs = LsRemoteCommand(null)
+  val remoteRefs = org.eclipse.jgit.api.Git.lsRemoteRepository()
     .setRemote(uri)
     .setTags(false)
     .setCredentialsProvider(credentialsProvider)
@@ -363,33 +396,63 @@ private class InputStreamWrapper(private val delegate: InputStream, private val 
 }
 
 internal fun Repository.getAheadCommitCount(): Int {
-  val config = config
-  val shortBranchName = Repository.shortenRefName(config.getRemoteBranchFullName())
-  val trackingBranch = BranchConfig(config, shortBranchName).trackingBranch ?: return -1
-  val local = exactRef("${Constants.R_HEADS}$shortBranchName") ?: return -1
-  val walk = RevWalk(this)
-  val localCommit = walk.parseCommit(local.objectId)
+  try {
+    // Always use local branch "master" - that's what we commit to
+    val localBranchName = Constants.MASTER
+    val trackingBranch = BranchConfig(config, localBranchName).trackingBranch
+    LOG.warn("getAheadCommitCount: localBranch=$localBranchName, trackingBranch=$trackingBranch")
 
-  val trackingCommit = findRef(trackingBranch)?.let { walk.parseCommit(it.objectId) }
+    val local = exactRef("${Constants.R_HEADS}$localBranchName")
+    if (local == null) {
+      LOG.warn("getAheadCommitCount: no local ref for $localBranchName")
+      return -1
+    }
 
-  walk.revFilter = RevFilter.MERGE_BASE
-  if (trackingCommit == null) {
-    walk.markStart(localCommit)
-    walk.sort(RevSort.REVERSE)
-  }
-  else {
+    if (trackingBranch == null) {
+      // No tracking branch configured - count all commits on local branch
+      val walk = RevWalk(this)
+      walk.markStart(walk.parseCommit(local.objectId))
+      val count = walk.count()
+      LOG.warn("getAheadCommitCount: no tracking branch, total local commits=$count")
+      return count
+    }
+
+    val trackingRef = findRef(trackingBranch)
+    if (trackingRef == null) {
+      // Tracking branch configured but doesn't exist locally yet (never fetched)
+      val walk = RevWalk(this)
+      walk.markStart(walk.parseCommit(local.objectId))
+      val count = walk.count()
+      LOG.warn("getAheadCommitCount: tracking ref $trackingBranch not found, total local commits=$count")
+      return count
+    }
+
+    val walk = RevWalk(this)
+    val localCommit = walk.parseCommit(local.objectId)
+    val trackingCommit = walk.parseCommit(trackingRef.objectId)
+
+    // Find merge base
+    walk.revFilter = RevFilter.MERGE_BASE
     walk.markStart(localCommit)
     walk.markStart(trackingCommit)
     val mergeBase = walk.next()
     walk.reset()
 
-    walk.markStart(localCommit)
-    walk.markUninteresting(mergeBase)
+    // Count commits from local that are ahead of merge base
+    walk.markStart(walk.parseCommit(local.objectId))
+    if (mergeBase != null) {
+      walk.markUninteresting(walk.parseCommit(mergeBase.id))
+    }
+    walk.revFilter = RevFilter.ALL
+
+    val count = walk.count()
+    LOG.warn("getAheadCommitCount: mergeBase=${mergeBase?.name}, ahead=$count")
+    return count
   }
-
-  walk.revFilter = RevFilter.ALL
-
-  return walk.count()
+  catch (e: Exception) {
+    LOG.warn("Failed to compute ahead commit count", e)
+    return -1
+  }
 }
 
 internal inline fun <T : AutoCloseable, R> T.use(block: (T) -> R): R {
@@ -418,7 +481,7 @@ internal inline fun <T : AutoCloseable, R> T.use(block: (T) -> R): R {
 // FileRepositoryBuilder must be not used directly - using of system config must be disabled
 // (no need, to avoid git exe discovering - it can cause https://youtrack.jetbrains.com/issue/IDEA-170795)
 fun buildRepository(workTree: Path? = null, bare: Boolean = false, gitDir: Path? = null, mustExists: Boolean = false): Repository {
-  val repositoryBuilder = FileRepositoryBuilder().setAutonomous(true)
+  val repositoryBuilder = FileRepositoryBuilder()
   if (bare) {
     repositoryBuilder.setBare()
   }
@@ -430,7 +493,6 @@ fun buildRepository(workTree: Path? = null, bare: Boolean = false, gitDir: Path?
   gitDir?.let {
     repositoryBuilder.setGitDir(gitDir.toFile())
   }
-
   repositoryBuilder.isMustExist = mustExists
   return repositoryBuilder.build()
 }

@@ -55,14 +55,17 @@ private class SyncAction(private val syncType: SyncType,
 
 @RequiresEdt
 @VisibleForTesting
-fun doSync(icsManager: IcsManager, project: Project?, syncType: SyncType, url: String, owner: ModalTaskOwner): String? {
+fun doSync(icsManager: IcsManager, project: Project?, syncType: SyncType, url: String, owner: ModalTaskOwner, branch: String? = null): String? {
+  LOG.warn("doSync: syncType=$syncType, url=$url, branch=$branch")
   IcsActionsLogger.logSettingsSync(project, syncType)
   val isRepositoryWillBeCreated = !icsManager.repositoryManager.isRepositoryExists()
+  LOG.warn("doSync: isRepositoryWillBeCreated=$isRepositoryWillBeCreated")
   var upstreamSet = false
   try {
     val repositoryManager = icsManager.repositoryManager
     repositoryManager.createRepositoryIfNeeded()
-    repositoryManager.setUpstream(url, null)
+    repositoryManager.setUpstream(url, branch)
+    LOG.warn("doSync: upstream set to url=$url, branch=$branch")
     icsManager.isRepositoryActive = repositoryManager.isRepositoryExists()
 
     upstreamSet = true

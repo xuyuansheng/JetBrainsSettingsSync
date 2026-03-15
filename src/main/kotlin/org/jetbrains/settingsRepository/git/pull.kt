@@ -245,7 +245,12 @@ internal open class Pull(val manager: GitRepositoryClient, val commitMessageForm
         refLogMessage.append(if (revWalk.isMergedInto(headCommit, srcCommit)) "recursive" else mergeStrategy.name)
         refLogMessage.append('.')
 
-        var result = if (merger is ResolveMerger) ImmutableUpdateResult(merger.toBeCheckedOut.keys, merger.toBeDeleted) else null
+        var result = if (merger is ResolveMerger) {
+          val checkedOut = merger.toBeCheckedOut
+          val deleted = checkedOut.entries.filter { it.value == null }.map { it.key }
+          val changed = checkedOut.entries.filter { it.value != null }.map { it.key }
+          ImmutableUpdateResult(changed, deleted)
+        } else null
         when {
           noProblems -> {
             // ResolveMerger does checkout
@@ -313,7 +318,7 @@ private suspend fun resolveConflicts(mergeResult: MergeResultEx, repository: Rep
   val mergeProvider = JGitMergeProvider(repository, conflicts) { path, index ->
     val rawText = get(path)!!.sequences.get(index) as RawText
     // RawText.EMPTY_TEXT if content is null - deleted
-    if (rawText == RawText.EMPTY_TEXT) null else rawText.content
+    if (rawText == RawText.EMPTY_TEXT) null else rawText.rawContent
   }
   val mergedFiles = resolveConflicts(mergeProvider, conflictsToVirtualFiles(conflicts), repository)
   return mergeResult.result.toMutable().addChanged(mergedFiles)

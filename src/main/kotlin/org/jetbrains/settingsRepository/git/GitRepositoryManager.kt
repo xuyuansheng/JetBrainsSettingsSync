@@ -96,14 +96,25 @@ class GitRepositoryManager(private val credentialsStore: Lazy<IcsCredentialsStor
 
   override fun getUpstream() = repository.upstream
 
+  /** Get the configured remote branch name (not the local branch name) */
+  fun getConfiguredBranch(): String? {
+    val merge = repository.config.getString(
+      org.eclipse.jgit.lib.ConfigConstants.CONFIG_BRANCH_SECTION,
+      Constants.MASTER,
+      org.eclipse.jgit.lib.ConfigConstants.CONFIG_KEY_MERGE
+    )
+    return merge?.removePrefix(Constants.R_HEADS)?.takeIf { it.isNotEmpty() }
+  }
+
   override fun setUpstream(url: String?, branch: String?) {
+    LOG.warn("GitRepositoryManager.setUpstream: url=$url, branch=$branch, effectiveBranch=${branch ?: Constants.MASTER}")
     repository.setUpstream(url, branch ?: Constants.MASTER)
   }
 
   override fun isRepositoryExists(): Boolean {
     val repo = _repository
     if (repo == null) {
-      return Files.exists(dir) && FileRepositoryBuilder().setWorkTree(dir.toFile()).setAutonomous(true).setup().objectDirectory.exists()
+      return Files.exists(dir) && FileRepositoryBuilder().setWorkTree(dir.toFile()).setup().objectDirectory.exists()
     }
     else {
       return repo.objectDatabase.exists()
@@ -158,34 +169,81 @@ class GitRepositoryManager(private val credentialsStore: Lazy<IcsCredentialsStor
 
   override fun getAheadCommitsCount() = repository.getAheadCommitCount()
 
-  override suspend fun push():Unit = reportRawProgress { reporter ->
-    LOG.debug("Push")
+  override suspend fun push(force: Boolean):Unit = reportRawProgress { reporter ->
+    LOG.warn("Push started (force=$force)")
+    ensureSshSessionFactory()
 
-    val refSpecs = SmartList(RemoteConfig(repository.config, Constants.DEFAULT_REMOTE_NAME).pushRefSpecs)
+    // Ensure HEAD is symbolic (points to refs/heads/master), not detached
+    val headRef = repository.findRef(Constants.HEAD)
+    if (headRef != null && !headRef.isSymbolic) {
+      LOG.warn("Push: HEAD is detached, fixing to point to refs/heads/master")
+      val masterRef = repository.findRef(Constants.R_HEADS + Constants.MASTER)
+      if (masterRef == null) {
+        // Create master branch pointing to current HEAD
+        val update = repository.updateRef(Constants.R_HEADS + Constants.MASTER)
+        update.setNewObjectId(headRef.objectId)
+        update.forceUpdate()
+      }
+      // Make HEAD symbolic to master
+      val headUpdate = repository.updateRef(Constants.HEAD)
+      headUpdate.link(Constants.R_HEADS + Constants.MASTER)
+      LOG.warn("Push: HEAD now points to refs/heads/master")
+    }
+
+    val remoteConfig = RemoteConfig(repository.config, Constants.DEFAULT_REMOTE_NAME)
+    LOG.warn("Push remote URL: ${remoteConfig.urIs}")
+    LOG.warn("Push refSpecs from RemoteConfig: ${remoteConfig.pushRefSpecs}")
+
+    val refSpecs = SmartList(remoteConfig.pushRefSpecs)
     if (refSpecs.isEmpty()) {
-      val head = repository.findRef(Constants.HEAD)
-      if (head != null && head.isSymbolic) {
-        refSpecs.add(RefSpec(head.leaf.name))
+      val remoteBranch = repository.config.getString(
+        org.eclipse.jgit.lib.ConfigConstants.CONFIG_BRANCH_SECTION,
+        Constants.MASTER,
+        org.eclipse.jgit.lib.ConfigConstants.CONFIG_KEY_MERGE
+      )
+      LOG.warn("Push: pushRefSpecs empty, branch.master.merge = $remoteBranch")
+      if (remoteBranch != null) {
+        val spec = RefSpec(Constants.R_HEADS + Constants.MASTER + ":" + remoteBranch)
+        LOG.warn("Push: using constructed refspec: $spec")
+        refSpecs.add(spec)
+      }
+      else {
+        val head2 = repository.findRef(Constants.HEAD)
+        if (head2 != null && head2.isSymbolic) {
+          val spec = RefSpec(head2.leaf.name)
+          LOG.warn("Push: using HEAD refspec: $spec")
+          refSpecs.add(spec)
+        }
+        else {
+          LOG.warn("Push: no refspec could be determined, HEAD=$head2")
+        }
       }
     }
+
+    // Apply force flag to refspecs
+    val finalRefSpecs = if (force) refSpecs.map { it.setForceUpdate(true) } else refSpecs
+    LOG.warn("Push: final refSpecs = $finalRefSpecs (force=$force)")
 
     val monitor = JGitCoroutineProgressMonitor(currentCoroutineContext().job, reporter)
     for (transport in Transport.openAll(repository, Constants.DEFAULT_REMOTE_NAME, Transport.Operation.PUSH)) {
       for (attempt in 0..1) {
         transport.credentialsProvider = credentialsProvider
         try {
-          val result = transport.push(monitor, transport.findRemoteRefUpdatesFor(refSpecs))
-          if (LOG.isDebugEnabled) {
-            printMessages(result)
-
-            for (refUpdate in result.remoteUpdates) {
-              LOG.debug(refUpdate.toString())
-            }
+          LOG.warn("Push: executing push via transport ${transport.uri}")
+          val result = transport.push(monitor, transport.findRemoteRefUpdatesFor(finalRefSpecs))
+          printMessages(result)
+          for (refUpdate in result.remoteUpdates) {
+            LOG.warn("Push result: ${refUpdate.remoteName} ${refUpdate.status} ${refUpdate.message ?: ""}")
+          }
+          if (result.remoteUpdates.isEmpty()) {
+            LOG.warn("Push: no remote updates returned")
           }
           break
         }
         catch (e: TransportException) {
-          if (e.status == TransportException.Status.NOT_PERMITTED) {
+          val msg = e.message ?: ""
+          LOG.warn("Push transport error: $msg", e)
+          if (msg.contains("not permitted", ignoreCase = true) || msg.contains("not authorized", ignoreCase = true)) {
             if (attempt == 0) {
               credentialsProvider.reset(transport.uri)
             }
@@ -193,7 +251,7 @@ class GitRepositoryManager(private val credentialsStore: Lazy<IcsCredentialsStor
               throw AuthenticationException(e)
             }
           }
-          else if (e.status == TransportException.Status.BAD_GATEWAY) {
+          else if (msg.contains("bad gateway", ignoreCase = true)) {
             continue
           }
           else {

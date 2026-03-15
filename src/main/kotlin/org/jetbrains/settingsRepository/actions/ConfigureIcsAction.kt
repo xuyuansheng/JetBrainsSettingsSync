@@ -53,11 +53,8 @@ internal class ConfigureIcsAction : DumbAwareAction() {
     if (application.isUnitTestMode) {
       return
     }
-
-    e.presentation.isEnabledAndVisible = icsManager.isActive || !(application.stateStore.storageManager).streamProvider.let { it.isExclusive && it.enabled }
-    if (!e.presentation.isEnabledAndVisible && ActionPlaces.MAIN_MENU == e.place) {
-      e.presentation.isVisible = true
-    }
+    // Always show the action; let the dialog handle any state issues
+    e.presentation.isEnabledAndVisible = true
     e.presentation.icon = null
   }
 }

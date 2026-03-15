@@ -5,8 +5,8 @@ import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.util.io.deleteWithParentsIfEmpty
 import com.intellij.util.io.toByteArray
-import org.eclipse.jgit.dircache.BaseDirCacheEditor
 import org.eclipse.jgit.dircache.DirCache
+import org.eclipse.jgit.dircache.DirCacheEditor
 import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.internal.JGitText
 import org.eclipse.jgit.lib.Constants
@@ -14,106 +14,11 @@ import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.Repository
 import java.io.File
 import java.io.FileInputStream
-import java.text.MessageFormat
+import java.time.Instant
 import kotlin.io.path.exists
-import kotlin.math.min
-
-private val EDIT_CMP = Comparator<PathEdit> { o1, o2 ->
-  val a = o1.path
-  val b = o2.path
-  DirCache.cmp(a, a.size, b, b.size)
-}
-
-/**
- * Don't copy edits,
- * DeletePath (renamed to DeleteFile) accepts raw path
- * Pass repository to apply
- */
-class DirCacheEditor(edits: List<PathEdit>, private val repository: Repository, dirCache: DirCache, estimatedNumberOfEntries: Int) : BaseDirCacheEditor(dirCache, estimatedNumberOfEntries) {
-  private val edits = edits.sortedWith(EDIT_CMP)
-
-  override fun commit(): Boolean {
-    if (edits.isEmpty()) {
-      // No changes? Don't rewrite the index.
-      //
-      cache.unlock()
-      return true
-    }
-    return super.commit()
-  }
-
-  override fun finish() {
-    if (!edits.isEmpty()) {
-      applyEdits()
-      replace()
-    }
-  }
-
-  private fun applyEdits() {
-    val maxIndex = cache.entryCount
-    var lastIndex = 0
-    for (edit in edits) {
-      var entryIndex = cache.findEntry(edit.path, edit.path.size)
-      val missing = entryIndex < 0
-      if (entryIndex < 0) {
-        entryIndex = -(entryIndex + 1)
-      }
-      val count = min(entryIndex, maxIndex) - lastIndex
-      if (count > 0) {
-        fastKeep(lastIndex, count)
-      }
-      lastIndex = if (missing) entryIndex else cache.nextEntry(entryIndex)
-
-      if (edit is DeleteFile) {
-        continue
-      }
-      if (edit is DeleteDirectory) {
-        lastIndex = cache.nextEntry(edit.path, edit.path.size, entryIndex)
-        continue
-      }
-
-      if (missing) {
-        val entry = DirCacheEntry(edit.path)
-        edit.apply(entry, repository)
-        if (entry.rawMode == 0) {
-          throw IllegalArgumentException(MessageFormat.format(JGitText.get().fileModeNotSetForPath, entry.pathString))
-        }
-        fastAdd(entry)
-      }
-      else if (edit is AddFile || edit is AddLoadedFile) {
-        // apply to first entry and remove others
-        val firstEntry = cache.getEntry(entryIndex)
-        val entry: DirCacheEntry
-        if (firstEntry.isMerged) {
-          entry = firstEntry
-        }
-        else {
-          entry = DirCacheEntry(edit.path)
-          entry.creationTime = firstEntry.creationTime
-        }
-        edit.apply(entry, repository)
-        fastAdd(entry)
-      }
-      else {
-        // apply to all entries of the current path (different stages)
-        for (i in entryIndex until lastIndex) {
-          val entry = cache.getEntry(i)
-          edit.apply(entry, repository)
-          fastAdd(entry)
-        }
-      }
-    }
-
-    val count = maxIndex - lastIndex
-    if (count > 0) {
-      fastKeep(lastIndex, count)
-    }
-  }
-}
 
 interface PathEdit {
   val path: ByteArray
-
   fun apply(entry: DirCacheEntry, repository: Repository)
 }
 
@@ -137,8 +42,7 @@ class AddFile(private val pathString: String) : PathEditBase(encodePath(pathStri
     entry.fileMode = FileMode.REGULAR_FILE
     val length = file.length()
     entry.setLength(length)
-    entry.lastModified = file.lastModified()
-
+    entry.setLastModified(Instant.ofEpochMilli(file.lastModified()))
     val input = FileInputStream(file)
     val inserter = repository.newObjectInserter()
     try {
@@ -152,13 +56,11 @@ class AddFile(private val pathString: String) : PathEditBase(encodePath(pathStri
   }
 }
 
-class AddLoadedFile(path: String, private val content: ByteArray, private val lastModified: Long = System.currentTimeMillis()) : PathEditBase(
-    encodePath(path)) {
+class AddLoadedFile(path: String, private val content: ByteArray, private val lastModified: Long = System.currentTimeMillis()) : PathEditBase(encodePath(path)) {
   override fun apply(entry: DirCacheEntry, repository: Repository) {
     entry.fileMode = FileMode.REGULAR_FILE
-    entry.length = content.size
-    entry.lastModified = lastModified
-
+    entry.setLength(content.size.toLong())
+    entry.setLastModified(Instant.ofEpochMilli(lastModified))
     val inserter = repository.newObjectInserter()
     inserter.use {
       entry.setObjectId(it.insert(Constants.OBJ_BLOB, content))
@@ -174,7 +76,7 @@ class DeleteFile(path: ByteArray) : PathEditBase(path) {
 }
 
 class DeleteDirectory(entryPath: String) : PathEditBase(
-    encodePath(if (entryPath.endsWith('/') || entryPath.isEmpty()) entryPath else "$entryPath/")) {
+  encodePath(if (entryPath.endsWith('/') || entryPath.isEmpty()) entryPath else "$entryPath/")) {
   override fun apply(entry: DirCacheEntry, repository: Repository) = throw UnsupportedOperationException(JGitText.get().noApplyInDelete)
 }
 
@@ -182,23 +84,36 @@ fun Repository.edit(edit: PathEdit) {
   edit(listOf(edit))
 }
 
+/**
+ * Apply edits to the dir cache using JGit's public DirCacheEditor API.
+ * Note: editor.commit() handles unlocking internally, so we only unlock on exception.
+ */
 fun Repository.edit(edits: List<PathEdit>) {
-  if (edits.isEmpty()) {
-    return
-  }
+  if (edits.isEmpty()) return
 
   val dirCache = lockDirCache()
+  var committed = false
   try {
-    DirCacheEditor(edits, this, dirCache, dirCache.entryCount + 4).commit()
+    val editor = dirCache.editor()
+    for (edit in edits) {
+      val pathStr = String(edit.path, Charsets.UTF_8)
+      when (edit) {
+        is DeleteFile -> editor.add(DirCacheEditor.DeletePath(pathStr))
+        is DeleteDirectory -> editor.add(DirCacheEditor.DeleteTree(pathStr))
+        else -> editor.add(object : DirCacheEditor.PathEdit(pathStr) {
+          override fun apply(ent: DirCacheEntry) {
+            edit.apply(ent, this@edit)
+          }
+        })
+      }
+    }
+    editor.commit() // commit() calls unlock() internally
+    committed = true
   }
   finally {
-    dirCache.unlock()
-  }
-}
-
-private class DirCacheTerminator(dirCache: DirCache) : BaseDirCacheEditor(dirCache, 0) {
-  override fun finish() {
-    replace()
+    if (!committed) {
+      dirCache.unlock()
+    }
   }
 }
 
@@ -213,10 +128,13 @@ fun Repository.deleteAllFiles(deletedSet: MutableSet<String>? = null, fromWorkin
         }
       }
     }
-    DirCacheTerminator(dirCache).commit()
+    // clear all entries by building an empty cache; builder.commit() handles unlock
+    val builder = dirCache.builder()
+    builder.commit()
   }
-  finally {
+  catch (e: Exception) {
     dirCache.unlock()
+    throw e
   }
 
   if (fromWorkingTree) {
@@ -235,7 +153,7 @@ fun Repository.writePath(path: String, bytes: ByteArray) {
 }
 
 fun Repository.deletePath(path: String, isFile: Boolean = true, fromWorkingTree: Boolean = true) {
-  edit((if (isFile) DeleteFile(path) else DeleteDirectory(path)))
+  edit(if (isFile) DeleteFile(path) else DeleteDirectory(path))
 
   if (fromWorkingTree) {
     val workTree = workTree.toPath()

@@ -57,32 +57,33 @@ internal class SyncManager(private val icsManager: IcsManager, private val autoS
       val repositoryManager = icsManager.repositoryManager
 
       suspend fun updateRepository() {
+        LOG.warn("updateRepository: syncType=$syncType, hasUpstream=${repositoryManager.hasUpstream()}")
         when (syncType) {
           SyncType.MERGE -> {
             updateResult = repositoryManager.pull()
+            LOG.warn("updateRepository MERGE: pull result=$updateResult")
             var doPush = true
             if (localRepositoryInitializer != null) {
               // must be performed only after initial pull, so, local changes will be relative to remote files
               localRepositoryInitializer()
-              if (!repositoryManager.commit(syncType) || repositoryManager.getAheadCommitsCount() == 0) {
-                // avoid error during findRemoteRefUpdatesFor on push - if localRepositoryInitializer specified and nothing to commit (failed or just no files to commit (empty local configuration - no files)),
-                // so, nothing to push
+              val committed = repositoryManager.commit(syncType)
+              val aheadCount = repositoryManager.getAheadCommitsCount()
+              LOG.warn("updateRepository MERGE: committed=$committed, aheadCount=$aheadCount")
+              if (!committed || aheadCount == 0) {
                 doPush = false
               }
             }
+            LOG.warn("updateRepository MERGE: doPush=$doPush")
             if (doPush) {
               repositoryManager.push()
             }
           }
           SyncType.OVERWRITE_LOCAL -> {
-            // we don't push - probably, repository will be modified/removed (user can do something, like undo) before any other next push activities (so, we don't want to disturb remote)
             updateResult = repositoryManager.resetToTheirs()
           }
           SyncType.OVERWRITE_REMOTE -> {
             updateResult = repositoryManager.resetToMy(localRepositoryInitializer)
-            if (repositoryManager.getAheadCommitsCount() > 0) {
-              repositoryManager.push()
-            }
+            repositoryManager.push(force = true)
           }
         }
       }
